@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Students\Pages;
 
+use App\Filament\Pages\QuickRecitation;
 use App\Filament\Resources\Students\StudentResource;
 use App\Models\Classroom;
 use App\Models\Student;
@@ -72,7 +73,11 @@ class ListStudents extends ListRecords
                     $this->redirect(static::getUrl());
                 });
         }
-
+        $actions[] = Action::make('quick_recitation')
+    ->label('التسميع السريع')
+    ->icon('heroicon-o-bolt')
+    ->color('success')
+    ->url(fn () => QuickRecitation::getUrl());
         $actions[] = CreateAction::make();
 
         $actions[] = Action::make('export_data')

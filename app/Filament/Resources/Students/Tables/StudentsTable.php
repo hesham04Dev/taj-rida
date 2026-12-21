@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Students\Tables;
 
+use App\Filament\Resources\Students\Pages\StudentSuraTracker;
 use App\Models\Attendance;
 use App\Models\PointTransaction;
 use App\Models\Setting;
@@ -267,11 +268,17 @@ class StudentsTable
                             ->success()
                             ->send();
                     }),
+                // Action::make('sura_tracker')
+                //     ->label('متابعة السور')
+                //     ->icon('heroicon-o-book-open')
+                //     ->color('info')
+                //     ->url(fn ($record) => '/app/students/'.$record->id.'/tracker'),
+                // inside recordActions():
                 Action::make('sura_tracker')
                     ->label('متابعة السور')
                     ->icon('heroicon-o-book-open')
                     ->color('info')
-                    ->url(fn ($record) => '/app/students/'.$record->id.'/tracker'),
+                    ->url(fn ($record) => StudentSuraTracker::getUrl(['record' => $record])),
                 EditAction::make()->iconButton(),
             ])
             ->headerActions([

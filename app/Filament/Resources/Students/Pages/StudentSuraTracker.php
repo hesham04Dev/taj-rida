@@ -10,6 +10,7 @@ use App\Models\PageLog;
 use App\Models\PointTransaction;
 use App\Models\Setting;
 use App\Models\Student;
+use App\Services\RecitationService;
 use Filament\Actions\Action;
 use Filament\Actions\Concerns\InteractsWithActions;
 use Filament\Actions\Contracts\HasActions;
@@ -436,108 +437,139 @@ class StudentSuraTracker extends Page implements HasActions, HasForms
                 ];
             })
             ->action(function (array $data, array $arguments) {
-                $curriculumId = $data['curriculum_id'] ?? $arguments['juz'] ?? null;
-                if (! $curriculumId) {
-                    return;
-                }
 
-                $juz = Curriculum::find($curriculumId);
+                $curriculumId = $data['curriculum_id'] ?? $arguments['juz'] ?? null;
+                $juz = $curriculumId ? Curriculum::find($curriculumId) : null;
                 if (! $juz) {
                     return;
                 }
 
-                $memorization = Memorization::firstOrNew([
-                    'student_id' => $this->record->id,
-                    'curriculum_id' => $curriculumId,
-                ]);
+                $result = app(RecitationService::class)->recordForJuz($this->record, $juz, $data);
 
-                $isNeedRememorisation = $data['is_need_rememorisation'] ?? false;
-                $isNeedRevision = $data['is_need_revision'] ?? false;
+                $notification = Notification::make()->title($result['message']);
+                match ($result['status']) {
+                    'saved' => $notification->success()->send(),
+                    default => $notification->warning()->send(),
+                };
 
-                // Build page info from selected children
-                $selectedLabels = $data['selected_children'] ?? [];
-                [$selectedCount, $totalPagesEquivalent, $selectedLabels] = $this->resolvePageInfo($juz, $selectedLabels);
-
-                if ($selectedCount === 0) {
-                    Notification::make()
-                        ->title('يرجى اختيار صفحة أو سورة واحدة على الأقل')
-                        ->warning()
-                        ->send();
+                // Inside bulkAddLog->action(function (array $data) { ... }):
+                if (empty($this->selectedJuz)) {
+                    Notification::make()->title('يرجى تحديد جزء واحد على الأقل')->warning()->send();
 
                     return;
                 }
 
-                if ($isNeedRememorisation || $isNeedRevision) {
-                    if ($isNeedRememorisation) {
-                        $memorization->is_need_rememorisation = true;
-                        $memorization->needs_rememorisation_children = array_values(array_unique(array_merge($memorization->needs_rememorisation_children ?? [], $selectedLabels)));
-                    } else {
-                        $memorization->is_need_revision = true;
-                        $memorization->needs_revision_children = array_values(array_unique(array_merge($memorization->needs_revision_children ?? [], $selectedLabels)));
-                    }
+                $result = app(RecitationService::class)->recordBulkJuz($this->record, $this->selectedJuz, $data);
+                $this->selectedJuz = [];
 
-                    $memorization->save();
+                Notification::make()
+                    ->title($result['message'])
+                    ->when($result['is_flag_only'], fn ($n) => $n->warning())
+                    ->when(! $result['is_flag_only'], fn ($n) => $n->success())
+                    ->send();
 
-                    $label = $isNeedRememorisation ? 'إعادة الحفظ' : 'المراجعة';
+                // $curriculumId = $data['curriculum_id'] ?? $arguments['juz'] ?? null;
+                // if (! $curriculumId) {
+                //     return;
+                // }
 
-                    Notification::make()
-                        ->title("تم تحديد الصفحات لـ{$label}")
-                        ->warning()
-                        ->send();
+                // $juz = Curriculum::find($curriculumId);
+                // if (! $juz) {
+                //     return;
+                // }
 
-                    return;
-                }
+                // $memorization = Memorization::firstOrNew([
+                //     'student_id' => $this->record->id,
+                //     'curriculum_id' => $curriculumId,
+                // ]);
 
-                // Clear needs flags
-                // (no longer needed to clear need_from_page / need_to_page)
+                // $isNeedRememorisation = $data['is_need_rememorisation'] ?? false;
+                // $isNeedRevision = $data['is_need_revision'] ?? false;
 
-                if (in_array($data['type'], ['memorization', 'serd'])) {
-                    $memorization->type = $data['type'] === 'serd' ? MemorizationType::Serd : MemorizationType::Regular;
-                    $rememorizeChildren = $memorization->needs_rememorisation_children ?? [];
-                    $rememorizeChildren = array_diff($rememorizeChildren, $selectedLabels);
-                    $memorization->needs_rememorisation_children = array_values($rememorizeChildren);
-                    if (empty($rememorizeChildren)) {
-                        $memorization->is_need_rememorisation = false;
-                    }
+                // // Build page info from selected children
+                // $selectedLabels = $data['selected_children'] ?? [];
+                // [$selectedCount, $totalPagesEquivalent, $selectedLabels] = $this->resolvePageInfo($juz, $selectedLabels);
 
-                    $memorization->memorization_degree = $data['grade'];
-                    $memorization->memorized_pages = ($memorization->memorized_pages ?? 0) + $selectedCount;
-                    if ($memorization->memorized_pages >= count($juz->children ?? [])) {
-                        $memorization->memorization_repetition = ($memorization->memorization_repetition ?? 0) + 1;
-                    }
-                } elseif ($data['type'] === 'revision') {
-                    $revisionChildren = $memorization->needs_revision_children ?? [];
-                    $revisionChildren = array_diff($revisionChildren, $selectedLabels);
-                    $memorization->needs_revision_children = array_values($revisionChildren);
-                    if (empty($revisionChildren)) {
-                        $memorization->is_need_revision = false;
-                    }
+                // if ($selectedCount === 0) {
+                //     Notification::make()
+                //         ->title('يرجى اختيار صفحة أو سورة واحدة على الأقل')
+                //         ->warning()
+                //         ->send();
 
-                    $memorization->revision_degree = $data['grade'];
-                    if ($selectedCount >= count($juz->children ?? [])) {
-                        $memorization->revision_repetition = ($memorization->revision_repetition ?? 0) + 1;
-                    }
-                } elseif ($data['type'] === 'test') {
-                    $memorization->test_grade = $data['grade'];
-                    if ($selectedCount >= count($juz->children ?? [])) {
-                        $memorization->test_counts = ($memorization->test_counts ?? 0) + 1;
-                    }
-                }
+                //     return;
+                // }
 
-                if (! empty($data['last_test_name'])) {
-                    $memorization->last_test_name = $data['last_test_name'];
-                }
+                // if ($isNeedRememorisation || $isNeedRevision) {
+                //     if ($isNeedRememorisation) {
+                //         $memorization->is_need_rememorisation = true;
+                //         $memorization->needs_rememorisation_children = array_values(array_unique(array_merge($memorization->needs_rememorisation_children ?? [], $selectedLabels)));
+                //     } else {
+                //         $memorization->is_need_revision = true;
+                //         $memorization->needs_revision_children = array_values(array_unique(array_merge($memorization->needs_revision_children ?? [], $selectedLabels)));
+                //     }
 
-                $memorization->save();
+                //     $memorization->save();
 
-                $logData = array_merge($data, [
-                    'children' => $selectedLabels,
-                    'total_points_multiplier' => $totalPagesEquivalent,
-                    'selected_count' => $selectedCount,
-                ]);
+                //     $label = $isNeedRememorisation ? 'إعادة الحفظ' : 'المراجعة';
 
-                $pageLog = $this->setPageLogs($logData, $memorization);
-                $this->setPointTransation($memorization, $logData, $pageLog);
+                //     Notification::make()
+                //         ->title("تم تحديد الصفحات لـ{$label}")
+                //         ->warning()
+                //         ->send();
+
+                //     return;
+                // }
+
+                // // Clear needs flags
+                // // (no longer needed to clear need_from_page / need_to_page)
+
+                // if (in_array($data['type'], ['memorization', 'serd'])) {
+                //     $memorization->type = $data['type'] === 'serd' ? MemorizationType::Serd : MemorizationType::Regular;
+                //     $rememorizeChildren = $memorization->needs_rememorisation_children ?? [];
+                //     $rememorizeChildren = array_diff($rememorizeChildren, $selectedLabels);
+                //     $memorization->needs_rememorisation_children = array_values($rememorizeChildren);
+                //     if (empty($rememorizeChildren)) {
+                //         $memorization->is_need_rememorisation = false;
+                //     }
+
+                //     $memorization->memorization_degree = $data['grade'];
+                //     $memorization->memorized_pages = ($memorization->memorized_pages ?? 0) + $selectedCount;
+                //     if ($memorization->memorized_pages >= count($juz->children ?? [])) {
+                //         $memorization->memorization_repetition = ($memorization->memorization_repetition ?? 0) + 1;
+                //     }
+                // } elseif ($data['type'] === 'revision') {
+                //     $revisionChildren = $memorization->needs_revision_children ?? [];
+                //     $revisionChildren = array_diff($revisionChildren, $selectedLabels);
+                //     $memorization->needs_revision_children = array_values($revisionChildren);
+                //     if (empty($revisionChildren)) {
+                //         $memorization->is_need_revision = false;
+                //     }
+
+                //     $memorization->revision_degree = $data['grade'];
+                //     if ($selectedCount >= count($juz->children ?? [])) {
+                //         $memorization->revision_repetition = ($memorization->revision_repetition ?? 0) + 1;
+                //     }
+                // } elseif ($data['type'] === 'test') {
+                //     $memorization->test_grade = $data['grade'];
+                //     if ($selectedCount >= count($juz->children ?? [])) {
+                //         $memorization->test_counts = ($memorization->test_counts ?? 0) + 1;
+                //     }
+                // }
+
+                // if (! empty($data['last_test_name'])) {
+                //     $memorization->last_test_name = $data['last_test_name'];
+                // }
+
+                // $memorization->save();
+
+                // $logData = array_merge($data, [
+                //     'children' => $selectedLabels,
+                //     'total_points_multiplier' => $totalPagesEquivalent,
+                //     'selected_count' => $selectedCount,
+                // ]);
+
+                // $pageLog = $this->setPageLogs($logData, $memorization);
+                // $this->setPointTransation($memorization, $logData, $pageLog);
             });
     }
 
@@ -613,93 +645,124 @@ class StudentSuraTracker extends Page implements HasActions, HasForms
                         ]),
                 ])
                 ->action(function (array $data) {
+
+                    $curriculumId = $data['curriculum_id'] ?? $arguments['juz'] ?? null;
+                    $juz = $curriculumId ? Curriculum::find($curriculumId) : null;
+                    if (! $juz) {
+                        return;
+                    }
+
+                    $result = app(RecitationService::class)->recordForJuz($this->record, $juz, $data);
+
+                    $notification = Notification::make()->title($result['message']);
+                    match ($result['status']) {
+                        'saved' => $notification->success()->send(),
+                        default => $notification->warning()->send(),
+                    };
+
+                    // Inside bulkAddLog->action(function (array $data) { ... }):
                     if (empty($this->selectedJuz)) {
-                        Notification::make()
-                            ->title('يرجى تحديد جزء واحد على الأقل')
-                            ->warning()
-                            ->send();
+                        Notification::make()->title('يرجى تحديد جزء واحد على الأقل')->warning()->send();
 
                         return;
                     }
 
-                    $isNeedRememorisation = $data['is_need_rememorisation'] ?? false;
-                    $isNeedRevision = $data['is_need_revision'] ?? false;
-                    $isFlagOnly = $isNeedRememorisation || $isNeedRevision;
-
-                    foreach ($this->selectedJuz as $curriculumId) {
-                        $juz = Curriculum::find($curriculumId);
-                        if (! $juz) {
-                            continue;
-                        }
-
-                        $memorization = Memorization::firstOrNew([
-                            'student_id' => $this->record->id,
-                            'curriculum_id' => $curriculumId,
-                        ]);
-
-                        if ($isNeedRememorisation) {
-                            $memorization->is_need_rememorisation = true;
-                            $memorization->needs_rememorisation_children = collect($juz->children ?? [])->pluck('label')->toArray();
-                        } else {
-                            $memorization->is_need_revision = true;
-                            $memorization->needs_revision_children = collect($juz->children ?? [])->pluck('label')->toArray();
-                        }
-
-                        if ($isFlagOnly) {
-                            $memorization->save();
-
-                            continue;
-                        }
-
-                        // Full juz: all children selected
-                        $allChildren = $juz->children ?? [];
-                        $childrenCount = count($allChildren);
-                        $selectedLabels = collect($allChildren)->pluck('label')->toArray();
-                        $totalPagesEquivalent = collect($allChildren)->sum('points_multiplier');
-
-                        $memorization->memorized_pages = $childrenCount;
-
-                        if (in_array($data['type'], ['memorization', 'serd'])) {
-                            $memorization->type = $data['type'] === 'serd' ? MemorizationType::Serd : MemorizationType::Regular;
-                            $memorization->needs_rememorisation_children = [];
-                            $memorization->is_need_rememorisation = false;
-                            $memorization->memorization_degree = $data['grade'];
-                            $memorization->memorization_repetition = ($memorization->memorization_repetition ?? 0) + 1;
-                        } elseif ($data['type'] === 'revision') {
-                            $memorization->needs_revision_children = [];
-                            $memorization->is_need_revision = false;
-                            $memorization->revision_degree = $data['grade'];
-                            $memorization->revision_repetition = ($memorization->revision_repetition ?? 0) + 1;
-                        } elseif ($data['type'] === 'test') {
-                            $memorization->test_grade = $data['grade'];
-                            $memorization->test_counts = ($memorization->test_counts ?? 0) + 1;
-                        }
-
-                        if (! empty($data['last_test_name'])) {
-                            $memorization->last_test_name = $data['last_test_name'];
-                        }
-
-                        $memorization->save();
-
-                        $logData = array_merge($data, [
-                            'children' => $selectedLabels,
-                            'total_points_multiplier' => $totalPagesEquivalent,
-                            'selected_count' => $childrenCount,
-                        ]);
-
-                        $pageLog = $this->setPageLogs($logData, $memorization);
-                        $this->setPointTransation($memorization, $logData, $pageLog);
-                    }
-
+                    $result = app(RecitationService::class)->recordBulkJuz($this->record, $this->selectedJuz, $data);
                     $this->selectedJuz = [];
 
-                    $label = $isNeedRememorisation ? 'إعادة الحفظ' : ($isNeedRevision ? 'المراجعة' : null);
-
                     Notification::make()
-                        ->title($label ? "تم تحديد الأجزاء لـ{$label}" : 'تم تسجيل الإنجاز بنجاح')
-                        ->when($isFlagOnly, fn ($n) => $n->warning())
-                        ->when(! $isFlagOnly, fn ($n) => $n->success())
+                        ->title($result['message'])
+                        ->when($result['is_flag_only'], fn ($n) => $n->warning())
+                        ->when(! $result['is_flag_only'], fn ($n) => $n->success())
                         ->send();
+
+                    // if (empty($this->selectedJuz)) {
+                    //     Notification::make()
+                    //         ->title('يرجى تحديد جزء واحد على الأقل')
+                    //         ->warning()
+                    //         ->send();
+
+                    //     return;
+                    // }
+
+                    // $isNeedRememorisation = $data['is_need_rememorisation'] ?? false;
+                    // $isNeedRevision = $data['is_need_revision'] ?? false;
+                    // $isFlagOnly = $isNeedRememorisation || $isNeedRevision;
+
+                    // foreach ($this->selectedJuz as $curriculumId) {
+                    //     $juz = Curriculum::find($curriculumId);
+                    //     if (! $juz) {
+                    //         continue;
+                    //     }
+
+                    //     $memorization = Memorization::firstOrNew([
+                    //         'student_id' => $this->record->id,
+                    //         'curriculum_id' => $curriculumId,
+                    //     ]);
+
+                    //     if ($isNeedRememorisation) {
+                    //         $memorization->is_need_rememorisation = true;
+                    //         $memorization->needs_rememorisation_children = collect($juz->children ?? [])->pluck('label')->toArray();
+                    //     } else {
+                    //         $memorization->is_need_revision = true;
+                    //         $memorization->needs_revision_children = collect($juz->children ?? [])->pluck('label')->toArray();
+                    //     }
+
+                    //     if ($isFlagOnly) {
+                    //         $memorization->save();
+
+                    //         continue;
+                    //     }
+
+                    //     // Full juz: all children selected
+                    //     $allChildren = $juz->children ?? [];
+                    //     $childrenCount = count($allChildren);
+                    //     $selectedLabels = collect($allChildren)->pluck('label')->toArray();
+                    //     $totalPagesEquivalent = collect($allChildren)->sum('points_multiplier');
+
+                    //     $memorization->memorized_pages = $childrenCount;
+
+                    //     if (in_array($data['type'], ['memorization', 'serd'])) {
+                    //         $memorization->type = $data['type'] === 'serd' ? MemorizationType::Serd : MemorizationType::Regular;
+                    //         $memorization->needs_rememorisation_children = [];
+                    //         $memorization->is_need_rememorisation = false;
+                    //         $memorization->memorization_degree = $data['grade'];
+                    //         $memorization->memorization_repetition = ($memorization->memorization_repetition ?? 0) + 1;
+                    //     } elseif ($data['type'] === 'revision') {
+                    //         $memorization->needs_revision_children = [];
+                    //         $memorization->is_need_revision = false;
+                    //         $memorization->revision_degree = $data['grade'];
+                    //         $memorization->revision_repetition = ($memorization->revision_repetition ?? 0) + 1;
+                    //     } elseif ($data['type'] === 'test') {
+                    //         $memorization->test_grade = $data['grade'];
+                    //         $memorization->test_counts = ($memorization->test_counts ?? 0) + 1;
+                    //     }
+
+                    //     if (! empty($data['last_test_name'])) {
+                    //         $memorization->last_test_name = $data['last_test_name'];
+                    //     }
+
+                    //     $memorization->save();
+
+                    //     $logData = array_merge($data, [
+                    //         'children' => $selectedLabels,
+                    //         'total_points_multiplier' => $totalPagesEquivalent,
+                    //         'selected_count' => $childrenCount,
+                    //     ]);
+
+                    //     $pageLog = $this->setPageLogs($logData, $memorization);
+                    //     $this->setPointTransation($memorization, $logData, $pageLog);
+                    // }
+
+                    // $this->selectedJuz = [];
+
+                    // $label = $isNeedRememorisation ? 'إعادة الحفظ' : ($isNeedRevision ? 'المراجعة' : null);
+
+                    // Notification::make()
+                    //     ->title($label ? "تم تحديد الأجزاء لـ{$label}" : 'تم تسجيل الإنجاز بنجاح')
+                    //     ->when($isFlagOnly, fn ($n) => $n->warning())
+                    //     ->when(! $isFlagOnly, fn ($n) => $n->success())
+                    //     ->send();
                 }),
         ];
     }
@@ -733,11 +796,10 @@ class StudentSuraTracker extends Page implements HasActions, HasForms
         $isNoPoints = $data['is_no_points'] ?? false;
         // $isSerd = ($data['type'] === 'serd' || $memorization->type === MemorizationType::Serd);
 
-        
-            // dd($data["type"]);
+        // dd($data["type"]);
         //    dd($data["type"]);
-        $settingKey = 'points_per_page_' . $data["type"];
-        $setting = Setting::where('key', $settingKey)->first();  
+        $settingKey = 'points_per_page_'.$data['type'];
+        $setting = Setting::where('key', $settingKey)->first();
         $pointsPerPage = $setting ? (float) $setting->value : 0;
         $grade = $data['grade'] ?? 'ممتاز';
         $gradeSettingKey = match ($grade) {
@@ -827,16 +889,16 @@ class StudentSuraTracker extends Page implements HasActions, HasForms
     protected function setPageLogs(array $data, Memorization $memorization): PageLog
     {
         $pageLog = new PageLog([
-            'student_id'     => $memorization->student_id,
-            'curriculum_id'  => $memorization->curriculum_id,
-            'type'           => in_array($data['type'], ['memorization', 'serd']) ? 'memorization' : $data['type'],
-            'grade'          => $data['grade'] ?? null,
-            'children'       => $data['children'] ?? [],
-            'count'          => $data['selected_count'] ?? count($data['children'] ?? []),
+            'student_id' => $memorization->student_id,
+            'curriculum_id' => $memorization->curriculum_id,
+            'type' => in_array($data['type'], ['memorization', 'serd']) ? 'memorization' : $data['type'],
+            'grade' => $data['grade'] ?? null,
+            'children' => $data['children'] ?? [],
+            'count' => $data['selected_count'] ?? count($data['children'] ?? []),
             // Sum of each selected child's points_multiplier from the curriculum.
             // This is the correct weighted page equivalent used in all widgets.
             'weighted_pages' => $data['total_points_multiplier'] ?? null,
-            'date'           => FacadesDate::now()->format('Y-m-d'),
+            'date' => FacadesDate::now()->format('Y-m-d'),
         ]);
 
         $pageLog->saveQuietly();
